@@ -10,7 +10,6 @@
     "json5": "2.2.3",
     "slopless": "0.2.42",
     "textlint": "15.8.0",
-    "textlint-rule-alex": "5.0.0",
     "textlint-rule-max-comma": "4.0.0",
     "textlint-rule-no-empty-section": "1.1.0",
     "textlint-rule-rousseau": "1.4.8",

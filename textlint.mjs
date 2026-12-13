@@ -2,15 +2,22 @@
 // stdin: hook JSON. Exit 2 + stderr: fix these. Exit 0 + additionalContext: advice only.
 // Never loads repo JavaScript: repo config is parsed as JSON5 and may only name installed rules.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { enableCompileCache } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, delimiter, isAbsolute, join, resolve, sep } from "node:path";
 
 const INSTALL = import.meta.dirname;
 const PROSE = new Set([".md", ".markdown", ".qmd", ".rmd", ".txt"]);
 const ADVISORY = ["rousseau", "write-good"]; // default of hook.advisory
-const XDG = process.env.XDG_CONFIG_HOME ?? "";
-const USER_CONFIG = join(isAbsolute(XDG) ? XDG : join(homedir(), ".config"), "textlint-guard", "textlintrc.json");
+// A relative base (HOME="", or a relative XDG variable) would point into the repository being linted.
+function userDir(variable, fallback) {
+  const base = [process.env[variable], join(homedir(), fallback)].find((d) => d && isAbsolute(d));
+  return base && join(base, "textlint-guard");
+}
+const CONFIG_DIR = userDir("XDG_CONFIG_HOME", ".config");
+const USER_CONFIG = CONFIG_DIR && join(CONFIG_DIR, "textlintrc.json");
+const CACHE_DIR = userDir("XDG_CACHE_HOME", ".cache");
 // Repo configs may also name these, which ship with textlint.
 const EXTRA = { rules: [], filters: ["comments"], plugins: ["@textlint/text"] };
 const MAX_BYTES = 200_000; // ~25 s of linting: 28 kB takes 3.6 s
@@ -224,6 +231,8 @@ const advises = (ruleId, list) =>
   list.map(shortName).some((n) => ruleId === n || ruleId.startsWith(`${n.replace(/^preset-/, "")}/`));
 
 async function loadDescriptor(config) {
+  // Keeps V8's compiled code for textlint and its rules; only runs that lint pay for it.
+  if (CACHE_DIR) enableCompileCache(CACHE_DIR);
   const { loadTextlintrc } = await import("textlint");
   const temp = mkdtempSync(join(tmpdir(), "textlint-hook-"));
   try {
@@ -240,6 +249,62 @@ async function loadDescriptor(config) {
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
+}
+
+// Rules that judge one block at a time, so unchanged blocks need not be linted for them. Not here:
+// rousseau, which keeps ignored ranges across paragraphs.
+// generic-signposting matches one sentence or paragraph at a time but declares no unit kind.
+const BLOCK_RULES = [
+  "max-comma",
+  "terminology",
+  "stop-words",
+  "@textlint-rule/no-unmatched-pair",
+  "write-good",
+  "slopless/generic-signposting",
+];
+// slopless declares each rule's scope in its source. Any other scope lints the whole file.
+function blockRules() {
+  const dir = join(INSTALL, "node_modules/slopless/dist/rules");
+  const local = readdirSync(dir, { recursive: true }).filter(
+    (f) => f.endsWith(".js") && /unitKind: "(str|sentence|paragraph|heading)"/.test(readFileSync(join(dir, f), "utf8")),
+  );
+  return new Set([...BLOCK_RULES, ...local.map((f) => `slopless/${basename(f, ".js")}`)]);
+}
+
+// A span that ends in column 1 stops at the line break, so that line is not part of it.
+function touches({ start, end }, ranges) {
+  const last = end.column === 1 && end.line > start.line ? end.line - 1 : end.line;
+  return ranges.some(([a, b]) => start.line <= b && last >= a);
+}
+
+// The rule still sees the whole tree, but works only on nodes that a change touches. slopless
+// rules take the Document and walk its children; headers stay because they split sections.
+function onlyChanged(rule, ranges) {
+  const wrap = (create) => (context, options) =>
+    Object.fromEntries(
+      Object.entries(create(context, options)).map(([type, handle]) => [
+        type,
+        (node) => {
+          if (node.type === "Document") {
+            return handle({ ...node, children: node.children.filter((n) => n.type === "Header" || touches(n.loc, ranges)) });
+          }
+          if (touches(node.loc, ranges)) return handle(node);
+        },
+      ]),
+    );
+  return typeof rule === "function" ? wrap(rule) : { ...rule, linter: wrap(rule.linter) };
+}
+
+// Same findings on the changed lines as a whole-file lint, in one pass.
+async function lint(descriptor, text, path, ranges) {
+  const { createLinter } = await import("textlint");
+  const options = descriptor.toKernelOptions();
+  if (ranges) {
+    const local = blockRules();
+    options.rules = options.rules.map((r) => (local.has(r.ruleId) ? { ...r, rule: onlyChanged(r.rule, ranges) } : r));
+  }
+  const subset = { availableExtensions: descriptor.availableExtensions, toKernelOptions: () => options };
+  return (await createLinter({ descriptor: subset }).lintText(text, path)).messages;
 }
 
 async function main() {
@@ -275,11 +340,9 @@ async function main() {
         continue;
       }
       if (!descriptors.has(repoFile)) descriptors.set(repoFile, await loadDescriptor(config));
-      const { createLinter } = await import("textlint");
       const ignore = root && join(root, ".textlintignore");
       const ignoreFilePath = ignore && existsSync(ignore) ? ignore : undefined;
       if (ignoreFilePath) readSmall(ignoreFilePath);
-      const linter = createLinter({ descriptor: descriptors.get(repoFile) });
       // lintText does not apply the ignore file. The public scanFilePath reads "[id].md" as a
       // pattern and misses it, so use the internal search with the path escaped (version pinned).
       if (ignoreFilePath) {
@@ -299,10 +362,9 @@ async function main() {
       // The markdown plugin matches extensions case-sensitively.
       const ext = extname(file).toLowerCase();
       const lintAs = file.slice(0, -ext.length) + (ext === ".rmd" ? ".Rmd" : ext);
-      const { messages } = await linter.lintText(readFileSync(file, "utf8"), lintAs);
+      const messages = await lint(descriptors.get(repoFile), readFileSync(file, "utf8"), lintAs, ranges);
       for (const m of messages) {
-        const { start, end } = m.loc;
-        if (ranges && !ranges.some(([a, b]) => start.line <= b && end.line >= a)) continue;
+        if (ranges && !touches(m.loc, ranges)) continue;
         const text = m.message.split("\n")[0];
         (advises(m.ruleId, config.hook?.advisory ?? ADVISORY) ? advisory : blocking).push({
           rule: m.ruleId,

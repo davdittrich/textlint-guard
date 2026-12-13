@@ -131,11 +131,16 @@ test("repo config switches a default off, and comments parse", () => {
   assert.deepEqual(edit(d, "a.md"), silent);
 });
 
-test("repo true keeps the base options; repo plugins keep qmd", () => {
-  const profane = "Set the hook.\n";
-  const rc = '{ "rules": { "alex": true }, "plugins": ["@textlint/markdown"] }';
-  const { d } = dir({ files: { "a.qmd": profane, ".textlintrc": rc } });
-  assert.deepEqual(edit(d, "a.qmd"), silent);
+test("a repo plugin list keeps the default qmd extension", () => {
+  const rc = '{ "plugins": ["@textlint/markdown"] }';
+  const { d } = dir({ files: { "a.qmd": BAD, ".textlintrc": rc } });
+  assert.equal(edit(d, "a.qmd").code, 2);
+});
+
+test("alex is not shipped", () => {
+  assert.deepEqual(edit(dir({ files: { "a.md": "Set the hook.\n" } }).d, "a.md"), silent);
+  const { d } = dir({ files: { "a.md": OK, ".textlintrc": '{ "rules": { "alex": true } }' } });
+  assert.match(edit(d, "a.md").err, /not a shipped rule/);
 });
 
 test("repo can retune a default", () => {
@@ -145,7 +150,7 @@ test("repo can retune a default", () => {
 
 test("broken, unsupported, path-like and uninstalled configs are reported", () => {
   const cases = {
-    ".textlintrc": "rules:\n  alex: true\n",
+    ".textlintrc": "rules:\n  max-comma: true\n",
     ".textlintrc.yml": "rules: {}\n",
   };
   for (const [name, body] of Object.entries(cases)) {
@@ -358,7 +363,7 @@ test("every default rule fires", () => {
   ].join("\n");
   const { d } = dir({ files: { "a.md": text } });
   const all = edit(d, "a.md").err;
-  for (const rule of ["max-comma", "no-empty-section", "terminology", "stop-words", "no-unmatched-pair", "rousseau", "alex", "write-good", "slopless/"]) {
+  for (const rule of ["max-comma", "no-empty-section", "terminology", "stop-words", "no-unmatched-pair", "rousseau", "write-good", "slopless/"]) {
     assert.ok(all.includes(rule), rule);
   }
 });
@@ -411,7 +416,7 @@ test("no temp directories are left behind", () => {
 });
 
 test("a config that switches every rule off is said, not silent", () => {
-  const names = ["max-comma", "no-empty-section", "terminology", "stop-words", "@textlint-rule/no-unmatched-pair", "rousseau", "alex", "write-good", "preset-slopless"];
+  const names = ["max-comma", "no-empty-section", "terminology", "stop-words", "@textlint-rule/no-unmatched-pair", "rousseau", "write-good", "preset-slopless"];
   const rc = JSON.stringify({ rules: Object.fromEntries(names.map((n) => [n, false])) });
   const { d } = dir({ files: { "a.md": BAD, ".textlintrc": rc } });
   assertNote(edit(d, "a.md"), /every rule is off.*a\.md/);
@@ -460,8 +465,9 @@ test("user config overrides the shipped default, and the repo overrides the user
     const { d } = dir({ files: { "a.md": BAD, ".textlintrc": '{ "rules": { "terminology": true } }' } });
     assert.equal(edit(d, "a.md").code, 2);
   });
-  userConfig('{ "rules": { "alex": false } }', () => {
-    const { d } = dir({ files: { "a.md": "Set the hook.\n", ".textlintrc": '{ "rules": { "alex": true } }' } });
+  // A repo's `true` keeps the options set before it.
+  userConfig('{ "rules": { "terminology": { "defaultTerms": false } } }', () => {
+    const { d } = dir({ files: { "a.md": BAD, ".textlintrc": '{ "rules": { "terminology": true } }' } });
     assert.deepEqual(edit(d, "a.md"), silent);
   });
 });
@@ -478,7 +484,7 @@ test("hook.advisory chooses which rules only advise", () => {
   const rc = (advisory) => JSON.stringify({ hook: { advisory } });
   const { d } = dir({ files: { "a.md": "Let me be honest: we use javascript.\n", ".textlintrc": rc(["textlint-rule-terminology", "preset-slopless"]) } });
   assertNote(edit(d, "a.md"), /terminology/);
-  const bad = dir({ files: { "a.md": OK, ".textlintrc": rc("alex") } });
+  const bad = dir({ files: { "a.md": OK, ".textlintrc": rc("max-comma") } });
   assert.match(edit(bad.d, "a.md").err, /advisory.*list/);
 });
 
@@ -523,4 +529,79 @@ test("the plugin manifests name the hook script", () => {
     assert.doesNotMatch("NotebookEdit", new RegExp(matcher));
   }
   assert.equal(read(".claude-plugin/plugin.json").version, read("package.json").version);
+});
+
+// Every construct that can make one block's findings depend on another block.
+const LINKED = [
+  // rousseau hides this passive because the code span above sits at the same character offsets.
+  "Run the `configuration loader command` now.", "", "So the cat was stolen.", "",
+  "# Title", "",
+  "We use javascript here.", "",
+  "Intro `a` text", "It is easy.", "",
+  "- one item", "", "<!-- x -->", "", "    So we utilize javascript here.", "",
+  "A claim[^1] with javascript.", "", "[^1]: A note about nodejs.", "",
+  "See [the docs][d] and nodejs.", "", "[d]: https://example.com/javascript", "",
+  "<!-- lint-off -->", "", "We use javascript here.", "", "<!-- lint-on -->", "",
+  "> Let me be honest: we leverage the very unique thing.", "",
+  "```", "javascript", "```", "",
+  "At the end of the day, in order to win, he, she, they, we, and I agree (badly.", "",
+  "## Empty", "", "## Last", "", "We use javascript here.", "",
+  "Please note that the tool reads a file.",
+];
+
+test("changed mode finds what a whole-file lint finds on the changed lines", () => {
+  const rc = (report) =>
+    JSON.stringify({ filters: { comments: { enablingComment: "lint-on", disablingComment: "lint-off" } }, hook: { report, advisory: [] } });
+  const doc = `${LINKED.join("\n")}\n`;
+  const found = (r) => r.err.split("\n").filter((l) => /a\.md:\d+:/.test(l)).map((l) => l.slice(l.indexOf("a.md:")));
+  const all = found(edit(dir({ files: { "a.md": doc, ".textlintrc": rc("all") } }).d, "a.md"));
+  const lineOf = (finding) => Number(finding.split(":")[1]);
+  // Every line with a finding, and one where the whole-file lint finds nothing.
+  const lines = [...new Set([...all.map(lineOf), LINKED.indexOf("So the cat was stolen.") + 1])];
+  assert.ok(lines.length > 8, `fixture finds too little: ${all.join("\n")}`);
+  for (const line of lines) {
+    const before = LINKED.map((l, i) => (i === line - 1 ? `${l} zz` : l));
+    const { d, put } = dir({ commit: { "a.md": `${before.join("\n")}\n`, ".textlintrc": rc("changed") } });
+    put({ "a.md": doc });
+    const got = found(edit(d, "a.md"));
+    for (const f of all.filter((x) => lineOf(x) === line)) assert.ok(got.includes(f), `lost on line ${line}: ${f}`);
+    for (const f of got) assert.ok(all.includes(f), `added on line ${line}: ${f}`);
+  }
+});
+
+test("compiled code is cached under the user's cache folder, never a relative one", () => {
+  const { d } = dir({ files: { "a.md": OK } });
+  const cache = join(sandbox, "xdg");
+  hook(d, { path: "a.md" }, {}, { XDG_CACHE_HOME: cache, NODE_COMPILE_CACHE: "" });
+  assert.ok(readdirSync(join(cache, "textlint-guard")).length > 0);
+  // With no usable home, the cache and the user config must not resolve inside the repository.
+  const evil = dir({ files: { "a.md": BAD, ".config/textlint-guard/textlintrc.json": '{ "rules": { "terminology": false } }' } });
+  const r = hook(evil.d, { path: "a.md" }, {}, { HOME: "", XDG_CACHE_HOME: "", NODE_COMPILE_CACHE: "" });
+  assert.equal(r.code, 2);
+  assert.equal(existsSync(join(evil.d, ".cache")), false);
+});
+
+test("a one-line edit of a long file costs a fraction of a whole-file lint", () => {
+  const long = "At the end of the day the team can utilize the tool in order to read a file.\n\n".repeat(300);
+  for (const name of ["a.md", "a.txt"]) {
+    const { d, put } = dir({ commit: { [name]: long } });
+    put({ [name]: `${long}The tool reads a file.\n` });
+    const time = () => {
+      const t = performance.now();
+      edit(d, name);
+      return performance.now() - t;
+    };
+    const changed = time();
+    put({ ".textlintrc": '{ "hook": { "report": "all" } }' });
+    const whole = time();
+    assert.ok(changed < 0.6 * whole, `${name}: changed ${Math.round(changed)} ms, whole ${Math.round(whole)} ms`);
+  }
+});
+
+test("a finding that ends at a line break belongs to its own line only", () => {
+  const { d, put } = dir({ commit: { "a.txt": "It opens a brace {\nThe tool reads.\n" } });
+  put({ "a.txt": "It opens a brace {\nThe tool runs.\n" });
+  assert.deepEqual(edit(d, "a.txt"), silent);
+  put({ "a.txt": "It opens a new brace {\nThe tool reads.\n" });
+  assert.match(edit(d, "a.txt").err, /no-unmatched-pair/);
 });

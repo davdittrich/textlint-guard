@@ -26,7 +26,6 @@ These rules are on by default:
 - stop-words
 - no-unmatched-pair
 - rousseau
-- alex
 - write-good
 - [slopless](https://github.com/berelevant-ai/slopless)
 
@@ -37,7 +36,7 @@ Put your own settings in `~/.config/textlint-guard/textlintrc.json`. A repositor
 ```json
 {
   "rules": { "rousseau": false, "max-comma": { "max": 6 } },
-  "hook": { "report": "all", "advisory": ["write-good", "alex"] }
+  "hook": { "report": "all", "advisory": ["write-good", "max-comma"] }
 }
 ```
 
@@ -58,7 +57,8 @@ The hook runs on repositories you may not trust. It never loads JavaScript from 
 - Shell commands: only files in the current repository are linted.
 - A file that another process changes while a command runs is linted too.
 - One run lints at most 200 kB.
-- A 28 kB file takes about 4 s.
+- A small edit to a 26 kB Markdown file takes about 0.9 s. A new file of that size takes about 4 s.
+- It keeps compiled code in `~/.cache/textlint-guard`, about 9 MB. You can delete that folder at any time.
 - You cannot add your own rule packages yet.
 - Tested on Linux and macOS, not on Windows.
 
