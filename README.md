@@ -1,66 +1,117 @@
 # textlint-guard
 
-A Claude Code plugin that lints the prose Claude writes with [textlint](https://textlint.org/). It runs after edit tools and after shell commands, and returns the findings to Claude.
+textlint-guard is a Claude Code plugin that checks the prose Claude writes. After an edit or a shell command, it runs [textlint](https://textlint.org/) on the files that changed and gives Claude the findings. Claude can then fix them in the same turn.
+
+A finding looks like this:
+
+```text
+docs/a.md:1:8 terminology: Incorrect term: “javascript”, use “JavaScript” instead
+```
 
 ## Install
+
+You need Node 22.13 or later (22.15 for full speed) and Git.
 
 ```sh
 claude plugin marketplace add davdittrich/textlint-guard
 claude plugin install textlint-guard@textlint-guard
 ```
 
-It needs Node 22.13 or later and Git. Claude Code installs the packages (about 100 MB).
+Claude Code installs about 80 MB of packages. In a running session, enter `/reload-plugins`.
 
-## What it does
+To update:
 
-- It lints `.md`, `.markdown`, `.qmd`, `.Rmd` and `.txt` files.
-- It reports the lines that changed since the last commit. It checks files outside Git whole.
-- `rousseau` and `write-good` give advice. Claude must fix the findings from the other rules.
-- It skips temporary folders, `node_modules`, dependency lists and links that leave their repository.
+```sh
+claude plugin marketplace update textlint-guard
+claude plugin update textlint-guard@textlint-guard
+```
 
-These rules are on by default:
+To remove it, run `claude plugin uninstall textlint-guard@textlint-guard`.
 
-- max-comma
-- no-empty-section
-- terminology
-- stop-words
-- no-unmatched-pair
-- rousseau
-- write-good
-- [slopless](https://github.com/berelevant-ai/slopless)
+## What it checks
+
+The hook reads `.md`, `.markdown`, `.qmd`, `.Rmd` and `.txt` files. It runs after `Write`, `Edit`, `MultiEdit` and `Bash`, and after the `ctx_patch` and `ctx_shell` tools of lean-ctx. A shell command that fails is checked too.
+
+In a Git repository, you see findings only for the lines that changed since the last commit, so old text stays quiet. A new file, or a file outside Git, is checked as a whole.
+
+It skips temporary folders, `.git`, `node_modules`, dependency lists such as `requirements.txt`, and links that leave their repository.
+
+## Rules
+
+| Rule | Looks for | On a finding |
+|---|---|---|
+| `max-comma` | sentences with too many commas | Claude must fix it |
+| `no-empty-section` | headings with nothing under them | Claude must fix it |
+| `terminology` | misspelled technical terms | Claude must fix it |
+| `stop-words` | filler words and clichés | Claude must fix it |
+| `no-unmatched-pair` | brackets and other paired marks that never close | Claude must fix it |
+| [`slopless`](https://github.com/berelevant-ai/slopless) | habits typical of machine-written text | Claude must fix it |
+| `rousseau` | readability, passive voice, weak words | advice only |
+| `write-good` | passive voice and weak words | advice only |
+
+For advice, Claude gets the number of findings per rule and the first ten lines.
 
 ## Configure
 
-Put your own settings in `~/.config/textlint-guard/textlintrc.json`. A repository can override them in `.textlintrc` or `.textlintrc.json`.
+Your own settings go in `~/.config/textlint-guard/textlintrc.json` (or under `$XDG_CONFIG_HOME`). A repository can override them with `.textlintrc` or `.textlintrc.json`. The nearest such file wins. Outside Git, only the file's own folder counts.
 
 ```json
 {
-  "rules": { "rousseau": false, "max-comma": { "max": 6 } },
-  "hook": { "report": "all", "advisory": ["write-good", "max-comma"] }
+  "rules": {
+    "rousseau": false,
+    "max-comma": { "max": 6 }
+  },
+  "hook": {
+    "report": "all",
+    "advisory": ["write-good", "max-comma"]
+  }
 }
 ```
 
-- `report`: `changed` (default) or `all`.
-- `advisory`: the rules that only advise.
-- `.textlintignore` in the repository root is honoured.
+- `rules` switches a rule off with `false` or changes its options.
+- `hook.report` is `changed` (the default) or `all`.
+- `hook.advisory` names the rules that only advise. It replaces the default list.
 
-The files must be JSON. Comments are allowed, YAML and JavaScript are not.
+Write the files as JSON. Comments are allowed, YAML and JavaScript are not.
 
-A repository config can change or switch off the rules above. It cannot add other packages or make a rule read a file.
+To skip files, list them in `.textlintignore` in the repository root. To skip a passage, add `"filters": { "comments": true }` to a config and wrap the passage:
+
+```markdown
+<!-- textlint-disable -->
+Text that the hook leaves alone.
+<!-- textlint-enable -->
+```
+
+When a config or an ignore file stops a check, the hook says so.
 
 ## Safety
 
-The hook runs on repositories you may not trust. It never loads JavaScript from a repository. While it runs Git, it switches off the repository's Git filters, file monitor and lazy fetch.
+You may open repositories that you do not trust, so the hook treats their content as data:
+
+- It never loads JavaScript from a repository.
+- A repository config can name only the rules above. It cannot add packages or make a rule read a file.
+- While the hook runs Git, it switches off the repository's filters, file monitor, hooks and lazy fetch.
+
+## Speed
+
+Measured on one Linux computer:
+
+| Case | Time |
+|---|---|
+| Edit of a file that is not prose | 25 ms |
+| Shell command that writes no prose | 25 to 100 ms |
+| One-line edit of a 26 kB Markdown file | 0.8 s |
+| New 26 kB Markdown file | 1.3 s |
+
+A check that reads prose uses about 200 MB of memory or less while it runs. Nothing stays in memory afterwards. Compiled code goes to `~/.cache/textlint-guard` (about 7 MB), which you can delete at any time.
 
 ## Limits
 
-- Shell commands: only files in the current repository are linted.
-- A file that another process changes while a command runs is linted too.
-- One run lints at most 200 kB.
-- A small edit to a 26 kB Markdown file takes about 0.8 s. A new file of that size takes about 1.3 s.
-- It keeps compiled code in `~/.cache/textlint-guard`, about 9 MB. You can delete that folder at any time.
+- A shell command is checked only for files in the current repository.
+- If another program changes a prose file while a command runs, that file is checked too.
+- One run checks at most 200 kB and names the files it left out.
 - You cannot add your own rule packages yet.
-- Tested on Linux and macOS, not on Windows.
+- It runs on Linux and macOS. Windows is untested.
 
 ## Develop
 
@@ -71,4 +122,4 @@ npm test
 
 ## License
 
-MIT
+[MIT](LICENSE)
