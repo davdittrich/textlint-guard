@@ -9,16 +9,26 @@ claude plugin marketplace add davdittrich/textlint-guard
 claude plugin install textlint-guard@textlint-guard
 ```
 
-It needs Node 22.13 or later and git. Claude Code installs the packages (about 100 MB).
+It needs Node 22.13 or later and Git. Claude Code installs the packages (about 100 MB).
 
 ## What it does
 
 - It lints `.md`, `.markdown`, `.qmd`, `.Rmd` and `.txt` files.
-- It reports the lines that changed since the last commit. Files outside git are checked whole.
+- It reports the lines that changed since the last commit. It checks files outside Git whole.
 - `rousseau` and `write-good` give advice. Claude must fix the findings from the other rules.
 - It skips temporary folders, `node_modules`, dependency lists and links that leave their repository.
 
-The default rules are max-comma, no-empty-section, terminology, stop-words, no-unmatched-pair, rousseau, alex, write-good and [slopless](https://github.com/berelevant-ai/slopless).
+These rules are on by default:
+
+- max-comma
+- no-empty-section
+- terminology
+- stop-words
+- no-unmatched-pair
+- rousseau
+- alex
+- write-good
+- [slopless](https://github.com/berelevant-ai/slopless)
 
 ## Configure
 
@@ -41,7 +51,7 @@ A repository config can change or switch off the rules above. It cannot add othe
 
 ## Safety
 
-The hook runs on repositories you may not trust. It never loads JavaScript from a repository. It switches off the repository's git filters, file monitor and lazy fetch while it runs git.
+The hook runs on repositories you may not trust. It never loads JavaScript from a repository. While it runs Git, it switches off the repository's Git filters, file monitor and lazy fetch.
 
 ## Limits
 
