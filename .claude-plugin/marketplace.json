@@ -1,0 +1,14 @@
+{
+  "name": "textlint-guard",
+  "description": "Lints the prose Claude Code writes with textlint, after edit tools and shell commands.",
+  "owner": {
+    "name": "Dennis Alexis Valin Dittrich"
+  },
+  "plugins": [
+    {
+      "name": "textlint-guard",
+      "source": "./",
+      "description": "Lints the prose Claude Code writes with textlint, after edit tools and shell commands."
+    }
+  ]
+}

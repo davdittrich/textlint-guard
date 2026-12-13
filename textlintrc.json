@@ -1,0 +1,14 @@
+{
+  "plugins": { "@textlint/markdown": { "extensions": [".qmd", ".Rmd"] } },
+  "rules": {
+    "max-comma": true,
+    "no-empty-section": true,
+    "terminology": true,
+    "stop-words": true,
+    "@textlint-rule/no-unmatched-pair": true,
+    "rousseau": true,
+    "alex": { "profanitySureness": 1 },
+    "write-good": true,
+    "preset-slopless": true
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "^(Write|Edit|MultiEdit|Bash|mcp__.*__(ctx_patch|ctx_shell))$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "--optimize-for-size",
+              "${CLAUDE_PLUGIN_ROOT}/textlint.mjs"
+            ],
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "^(Bash|mcp__.*__ctx_shell)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "--optimize-for-size",
+              "${CLAUDE_PLUGIN_ROOT}/textlint.mjs"
+            ],
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  }
+}
