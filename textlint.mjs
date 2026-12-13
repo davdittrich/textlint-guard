@@ -3,7 +3,7 @@
 // Never loads repo JavaScript: repo config is parsed as JSON5 and may only name installed rules.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { enableCompileCache } from "node:module";
+import * as nodeModule from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, delimiter, isAbsolute, join, resolve, sep } from "node:path";
 
@@ -20,8 +20,31 @@ const USER_CONFIG = CONFIG_DIR && join(CONFIG_DIR, "textlintrc.json");
 const CACHE_DIR = userDir("XDG_CACHE_HOME", ".cache");
 // Repo configs may also name these, which ship with textlint.
 const EXTRA = { rules: [], filters: ["comments"], plugins: ["@textlint/text"] };
-const MAX_BYTES = 200_000; // ~25 s of linting: 28 kB takes 3.6 s
+const MAX_BYTES = 200_000; // well inside the 120 s hook timeout: 26 kB takes 1.3 s
 const HEADER = "textlint: fix only prose you wrote; leave quoted, generated or third-party text.";
+
+// Library functions that depend on one string alone and dominate lint time. Their exports are
+// wrapped as Node loads them (22.15 and later), so each result is computed once. No file changes.
+const PURE = {
+  "slopless/dist/shared/text/tokens.js": "wordTokens",
+  "slopless/dist/shared/text/normalize.js": "normalizeForMatch",
+  "textlint-rule-stop-words/out/index.js": "getRegExp",
+};
+// Frozen, so a caller that starts to change a shared list fails loudly.
+const REMEMBER = `((fn, seen = new Map()) => (key) => {
+  let value = seen.get(key);
+  if (value === undefined) seen.set(key, (value = fn(key)));
+  return Array.isArray(value) ? Object.freeze(value) : value;
+})`;
+nodeModule.registerHooks?.({
+  load(url, context, nextLoad) {
+    const result = nextLoad(url, context);
+    const path = Object.keys(PURE).find((p) => url.endsWith(`/node_modules/${p}`));
+    const source = path && String(result.source);
+    if (!source?.includes(`function ${PURE[path]}(`)) return result;
+    return { ...result, source: `${source}\n${PURE[path]} = ${REMEMBER}(${PURE[path]});\n` };
+  },
+});
 
 // Repo-supplied files: refuse devices, pipes and huge files before reading.
 function readSmall(path) {
@@ -232,7 +255,7 @@ const advises = (ruleId, list) =>
 
 async function loadDescriptor(config) {
   // Keeps V8's compiled code for textlint and its rules; only runs that lint pay for it.
-  if (CACHE_DIR) enableCompileCache(CACHE_DIR);
+  if (CACHE_DIR) nodeModule.enableCompileCache(CACHE_DIR);
   const { loadTextlintrc } = await import("textlint");
   const temp = mkdtempSync(join(tmpdir(), "textlint-hook-"));
   try {

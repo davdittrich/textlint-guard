@@ -57,7 +57,7 @@ The hook runs on repositories you may not trust. It never loads JavaScript from 
 - Shell commands: only files in the current repository are linted.
 - A file that another process changes while a command runs is linted too.
 - One run lints at most 200 kB.
-- A small edit to a 26 kB Markdown file takes about 0.9 s. A new file of that size takes about 4 s.
+- A small edit to a 26 kB Markdown file takes about 0.8 s. A new file of that size takes about 1.3 s.
 - It keeps compiled code in `~/.cache/textlint-guard`, about 9 MB. You can delete that folder at any time.
 - You cannot add your own rule packages yet.
 - Tested on Linux and macOS, not on Windows.

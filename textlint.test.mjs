@@ -598,6 +598,38 @@ test("a one-line edit of a long file costs a fraction of a whole-file lint", () 
   }
 });
 
+// The plain textlint CLI with the shipped config: the reference the hook must agree with and beat.
+function plain(file) {
+  const t = performance.now();
+  const r = spawnSync(join(here, "node_modules/.bin/textlint"), ["--config", join(here, "textlintrc.json"), "--format", "json", file], { env, encoding: "utf8" });
+  const ms = performance.now() - t;
+  const found = JSON.parse(r.stdout)[0].messages.map((m) => `${m.line}:${m.column} ${m.ruleId}: ${m.message.split("\n")[0]}`);
+  return { ms, found: found.sort() };
+}
+
+test("a whole file gets the plain textlint findings, in much less time", () => {
+  const lines = [...LINKED];
+  for (let i = 0; i < 120; i += 1) lines.push("", `Part ${i}: at the end of the day the team can utilize it in order to read a very unique file.`);
+  const { d } = dir({ files: { "a.md": `${lines.join("\n")}\n`, ".textlintrc": '{ "hook": { "advisory": [] } }' } });
+  const reference = plain(join(d, "a.md"));
+  const t = performance.now();
+  const r = edit(d, "a.md");
+  const ms = performance.now() - t;
+  const got = r.err.split("\n").filter((l) => /a\.md:\d+:/.test(l)).map((l) => l.slice(l.indexOf("a.md:") + 5)).sort();
+  assert.deepEqual(got, reference.found);
+  assert.ok(ms < 0.6 * reference.ms, `hook ${Math.round(ms)} ms, plain textlint ${Math.round(reference.ms)} ms`);
+});
+
+test("the cached library functions still exist", () => {
+  for (const [path, name] of [
+    ["slopless/dist/shared/text/tokens.js", "wordTokens"],
+    ["slopless/dist/shared/text/normalize.js", "normalizeForMatch"],
+    ["textlint-rule-stop-words/out/index.js", "getRegExp"],
+  ]) {
+    assert.ok(readFileSync(join(here, "node_modules", path), "utf8").includes(`export function ${name}(`), name);
+  }
+});
+
 test("a finding that ends at a line break belongs to its own line only", () => {
   const { d, put } = dir({ commit: { "a.txt": "It opens a brace {\nThe tool reads.\n" } });
   put({ "a.txt": "It opens a brace {\nThe tool runs.\n" });
