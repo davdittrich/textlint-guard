@@ -1,50 +1,31 @@
 // textlint-guard, a Claude Code PostToolUse hook: lint the prose a tool call wrote.
 // stdin: hook JSON. Exit 2 + stderr: fix these. Exit 0 + additionalContext: advice only.
-// Never loads repo JavaScript: repo config is parsed as JSON5 and may only name installed rules.
+// Never loads repo JavaScript: repo config is parsed as JSON5, and only the known options are read.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import * as nodeModule from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, delimiter, isAbsolute, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const INSTALL = import.meta.dirname;
 const PROSE = new Set([".md", ".markdown", ".qmd", ".rmd", ".txt"]);
-const ADVISORY = ["rousseau", "write-good"]; // default of hook.advisory
 // A relative base (HOME="", or a relative XDG variable) would point into the repository being linted.
-function userDir(variable, fallback) {
+export function userDir(variable, fallback) {
   const base = [process.env[variable], join(homedir(), fallback)].find((d) => d && isAbsolute(d));
   return base && join(base, "textlint-guard");
 }
 const CONFIG_DIR = userDir("XDG_CONFIG_HOME", ".config");
 const USER_CONFIG = CONFIG_DIR && join(CONFIG_DIR, "textlintrc.json");
+export const PROSE_SETTINGS = CONFIG_DIR && join(CONFIG_DIR, "prose-settings.json");
 const CACHE_DIR = userDir("XDG_CACHE_HOME", ".cache");
-// Repo configs may also name these, which ship with textlint.
-const EXTRA = { rules: [], filters: ["comments"], plugins: ["@textlint/text"] };
-const MAX_BYTES = 200_000; // well inside the 120 s hook timeout: 26 kB takes 1.3 s
-const HEADER = "textlint: fix only prose you wrote; leave quoted, generated or third-party text.";
+const MAX_BYTES = 200_000; // in one run, well inside the 120 s hook timeout
+const HEADER = "textlint-guard: fix only prose you wrote; leave quoted, generated or third-party text.";
 
-// Library functions that depend on one string alone and dominate lint time. Their exports are
-// wrapped as Node loads them (22.15 and later), so each result is computed once. No file changes.
-const PURE = {
-  "slopless/dist/shared/text/tokens.js": "wordTokens",
-  "slopless/dist/shared/text/normalize.js": "normalizeForMatch",
-  "textlint-rule-stop-words/out/index.js": "getRegExp",
-};
-// Frozen, so a caller that starts to change a shared list fails loudly.
-const REMEMBER = `((fn, seen = new Map()) => (key) => {
-  let value = seen.get(key);
-  if (value === undefined) seen.set(key, (value = fn(key)));
-  return Array.isArray(value) ? Object.freeze(value) : value;
-})`;
-nodeModule.registerHooks?.({
-  load(url, context, nextLoad) {
-    const result = nextLoad(url, context);
-    const path = Object.keys(PURE).find((p) => url.endsWith(`/node_modules/${p}`));
-    const source = path && String(result.source);
-    if (!source?.includes(`function ${PURE[path]}(`)) return result;
-    return { ...result, source: `${source}\n${PURE[path]} = ${REMEMBER}(${PURE[path]});\n` };
-  },
-});
+// The npm packages are one file, which only a run that needs it reads.
+const libs = () => nodeModule.createRequire(import.meta.url)("./libs/index.cjs");
+
+/** Joins lines for the output. A name or a config of a repository cannot start a line of its own in it. */
+export const report = (lines) => lines.map((line) => line.replace(/[\p{Cc}\u2028\u2029]+/gu, " ")).join("\n");
 
 // Repo-supplied files: refuse devices, pipes and huge files before reading.
 function readSmall(path) {
@@ -52,9 +33,10 @@ function readSmall(path) {
   if (!s.isFile() || s.size > 100_000) throw new Error(`${path} is not a regular file under 100 kB`);
   return readFileSync(path, "utf8");
 }
-const mtime = (path) => {
+// When a file was written, moved here or renamed. A move keeps mtime.
+const changedAt = (path) => {
   try {
-    return statSync(path).mtimeMs;
+    return statSync(path).ctimeMs;
   } catch {
     return 0; // gone, or a symlink loop
   }
@@ -72,7 +54,7 @@ const TEMP = ["/tmp", "/private/tmp", tmpdir(), realOr(tmpdir())].filter((d) => 
 
 const isProse = (p) =>
   PROSE.has(extname(p).toLowerCase()) &&
-  !/^(requirements|constraints).*\.txt$/i.test(basename(p)) &&
+  !/^((requirements|constraints).*|CMakeLists)\.txt$/i.test(basename(p)) &&
   !/\/(\.git|node_modules|requirements)\//.test(p) &&
   !TEMP.some((d) => p.startsWith(d));
 
@@ -142,7 +124,7 @@ function shellTargets(cwd, since) {
     .split("\0")
     .filter((e) => e && !e.slice(0, 2).includes("D"))
     .map((e) => join(root, e.slice(3)))
-    .filter((p) => isProse(p) && mtime(p) >= since);
+    .filter((p) => isProse(p) && changedAt(p) >= since);
 }
 
 function targets(input) {
@@ -159,8 +141,12 @@ function targets(input) {
 // Line ranges changed against HEAD; null means the whole file is new.
 function changedRanges(file, root) {
   if (!root || tryGit(root, "rev-parse", "--verify", "-q", "HEAD") === null) return null;
-  if (tryGit(root, "ls-files", "--error-unmatch", "--", file) === null) return null;
   const flags = ["--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "-M", "HEAD"];
+  if (tryGit(root, "ls-files", "--error-unmatch", "--", file) === null) {
+    // `mv` without Git: the text of a file that is gone is not new.
+    const gone = git(root, "diff", "--raw", "--no-abbrev", "--diff-filter=D", ...flags);
+    return gone.includes(` ${git(root, "hash-object", "--", file).trimEnd()} `) ? [] : null;
+  }
   // A rename needs both names, or the whole new file counts as added.
   const names = git(root, "diff", "--name-status", "-z", ...flags).split("\0");
   const paths = [file];
@@ -184,170 +170,143 @@ function findRepoConfig(dir, root) {
 }
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-const asObject = (v) => (Array.isArray(v) ? Object.fromEntries(v.map((name) => [name, true])) : (v ?? {}));
-
 const shortName = (name) => name.replace(/^(@[^/]+\/)?textlint-(?:filter-rule|rule|plugin)-/, "$1");
-// terminology `terms` and stop-words `words` read a file when given a string.
-const readsFile = (v) =>
-  isObject(v) && Object.entries(v).some(([k, o]) => ((k === "terms" || k === "words") && typeof o === "string") || readsFile(o));
+// Rules of version 0.2.0, and the groups of Prose that hold them now.
+const NOW = {
+  "max-comma": "length",
+  "no-empty-section": "sections",
+  "@textlint-rule/no-unmatched-pair": "pairs",
+  terminology: "terms",
+  "stop-words": "weak, cliche and wordy",
+  rousseau: "weak, wordy and passive",
+  "write-good": "weak, wordy, cliche and passive",
+  "preset-slopless": "machine, cliche, usage and wordy",
+};
+const DEFAULTS = { prose: true, comments: false, hook: {}, proseIn: [], unused: [] };
 
-// The later config wins per rule. `true` keeps the earlier options; `extensions` lists are combined.
-// A repo config (`allowed` set) may name only those, and may not make a rule read a file.
-function mergeSection(base, over, shipped, allowed) {
-  const out = { ...asObject(base) };
-  for (const [given, value] of Object.entries(asObject(over))) {
-    const name = shortName(given);
-    if (allowed) {
-      if (/^[/.]|\.\./.test(given)) throw new Error(`path-like name "${given}" is not allowed`);
-      if (!allowed.has(name)) throw new Error(`"${given}" is not a shipped rule, filter or plugin`);
-      if (readsFile(value)) throw new Error(`"terms" and "words" must be a list in a repo config (${given})`);
-    }
-    if (value === true) {
-      if (!isObject(out[name])) out[name] = asObject(shipped)[name] ?? true;
-    } else if (isObject(value) && isObject(out[name])) {
-      const merged = { ...out[name], ...value };
-      if (value.extensions) merged.extensions = [...new Set([...(out[name].extensions ?? []), ...value.extensions])];
-      out[name] = merged;
-    } else out[name] = value;
-  }
-  return out;
-}
+// The later config wins. `true` keeps the options of the earlier one.
+const merge = (old, value) => {
+  if (value === undefined || (value === true && isObject(old))) return old;
+  return isObject(old) && isObject(value) ? { ...old, ...value } : value;
+};
+const section = (v) => {
+  const entries = Array.isArray(v) ? v.map((name) => [String(name), true]) : Object.entries(isObject(v) ? v : {});
+  return new Map(entries.map(([name, value]) => [shortName(name), value]));
+};
 
-async function overlay(base, file, shipped, restricted) {
+function overlay(base, file) {
   try {
     if (/\.ya?ml$/.test(file)) throw new Error("YAML config is not supported; use JSON");
-    const { default: JSON5 } = await import("json5");
     const text = readSmall(file);
     let over;
     try {
-      over = JSON5.parse(text);
-    } catch {
-      // No parser message: it quotes the file, which a symlink may point anywhere.
-      throw new Error("not valid JSON (YAML is not supported)");
-    }
-    const config = { hook: { ...base.hook, ...over.hook } };
-    const { advisory } = config.hook;
+      over = libs().parseJson5(text);
+    } catch {}
+    // No parser message: it quotes the file, which a symlink may point anywhere.
+    if (!isObject(over)) throw new Error("not valid JSON (YAML is not supported)");
+    const [rules, filters] = [section(over.rules), section(over.filters)];
+    const { advisory, report: scope = "changed", ...others } = over.hook ?? {};
     if (advisory !== undefined && !(Array.isArray(advisory) && advisory.every((n) => typeof n === "string"))) {
       throw new Error("hook.advisory must be a list of rule names");
     }
-    for (const key of ["rules", "filters", "plugins"]) {
-      const allowed = restricted && new Set([...Object.keys(asObject(shipped[key])), ...EXTRA[key]]);
-      config[key] = mergeSection(base[key], over[key], shipped[key], allowed);
-    }
-    return config;
+    if (scope !== "changed" && scope !== "all") throw new Error('hook.report must be "changed" or "all"');
+    const [prose, comments] = [rules.get("prose"), filters.get("comments")];
+    const keys = (v) => (isObject(v) ? Object.keys(v) : []);
+    const besides = (names, ...known) => [...names].filter((name) => !known.includes(name));
+    const unused = {
+      file,
+      found: [
+        ...besides(Object.keys(over), "rules", "filters", "hook", "plugins", "$schema"),
+        ...besides(rules.keys(), "prose"), ...besides(filters.keys(), "comments"), ...keys(comments), ...keys(others),
+      ],
+      // The engine knows these names.
+      advisory: advisory?.map(shortName) ?? [], state: keys(prose?.state), limits: keys(prose?.limits),
+    };
+    return {
+      prose: merge(base.prose, prose),
+      comments: comments ?? base.comments,
+      hook: { ...base.hook, ...over.hook, ...(advisory && { advisory: advisory.map(shortName) }) },
+      proseIn: isObject(prose) ? [...base.proseIn, file] : base.proseIn,
+      unused: [...base.unused, unused],
+    };
   } catch (e) {
     e.config = file;
     throw e;
   }
 }
 
-// Shipped default, then the user's file, then the repo's.
-async function loadConfig(repoFile) {
-  const shipped = JSON.parse(readFileSync(join(INSTALL, "textlintrc.json"), "utf8"));
-  let config = shipped;
-  if (existsSync(USER_CONFIG)) config = await overlay(config, USER_CONFIG, shipped, false);
-  if (repoFile) config = await overlay(config, repoFile, shipped, true);
-  return config;
+// The defaults, then the user's file, then the repo's.
+const loadConfig = (repoFile) => [existsSync(USER_CONFIG) && USER_CONFIG, repoFile].filter(Boolean).reduce(overlay, DEFAULTS);
+
+/** Says which names have no effect. A name comes from a file that may be anybody's, so its length and signs are limited. */
+function unusedNote(file, found) {
+  const shown = [...new Set(found)].slice(0, 5).map((name) => `"${name.replace(/[^\w@/.-]/g, "").slice(0, 60)}"${Object.hasOwn(NOW, name) ? ` (now in the ${NOW[name]} rules of prose)` : ""}`);
+  const more = new Set(found).size - shown.length;
+  return `textlint-guard: ${file} names ${shown.join(", ")}${more > 0 ? ` and ${more} more` : ""}, which has no effect. Correct or remove it. The place for rules and groups is "prose": { "state": { "<group>": true or false } }.`;
 }
 
-const advises = (ruleId, list) =>
-  list.map(shortName).some((n) => ruleId === n || ruleId.startsWith(`${n.replace(/^preset-/, "")}/`));
+// Git matches the patterns, so the file has the syntax of .gitignore.
+function ignores(root, file) {
+  const list = join(root, ".textlintignore");
+  if (!existsSync(list)) return false;
+  readSmall(list); // only its checks
+  return git(root, "ls-files", "-z", "--cached", "--others", "--ignored", `--exclude-from=${list}`, "--", file) !== "";
+}
 
-async function loadDescriptor(config) {
-  // Keeps V8's compiled code for textlint and its rules; only runs that lint pay for it.
-  if (CACHE_DIR) nodeModule.enableCompileCache(CACHE_DIR);
-  const { loadTextlintrc } = await import("textlint");
-  const temp = mkdtempSync(join(tmpdir(), "textlint-hook-"));
+// Whether the user turned all checks off. A damaged file is reported by loadSettings.
+export function isOff() {
   try {
-    const { hook, ...textlintrc } = config;
-    const configFilePath = join(temp, ".textlintrc.json");
-    writeFileSync(configFilePath, JSON.stringify(textlintrc));
-    // No node_modulesDir: with it, config-loader fails to load any rule. Modules resolve from the install.
-    const descriptor = await loadTextlintrc({ configFilePath });
-    // textlint returns an empty rule set, not an error, when any module fails to load.
-    if (descriptor.rule.allDescriptors.length === 0) {
-      throw new Error(`textlint could not load the config: a rule, filter or plugin is not installed in ${INSTALL}`);
-    }
-    return descriptor;
-  } finally {
-    rmSync(temp, { recursive: true, force: true });
+    return JSON.parse(readFileSync(PROSE_SETTINGS, "utf8")).general.checking === false;
+  } catch {
+    return false;
   }
 }
 
-// Rules that judge one block at a time, so unchanged blocks need not be linted for them. Not here:
-// rousseau, which keeps ignored ranges across paragraphs.
-// generic-signposting matches one sentence or paragraph at a time but declares no unit kind.
-const BLOCK_RULES = [
-  "max-comma",
-  "terminology",
-  "stop-words",
-  "@textlint-rule/no-unmatched-pair",
-  "write-good",
-  "slopless/generic-signposting",
-];
-// slopless declares each rule's scope in its source. Any other scope lints the whole file.
-function blockRules() {
-  const dir = join(INSTALL, "node_modules/slopless/dist/rules");
-  const local = readdirSync(dir, { recursive: true }).filter(
-    (f) => f.endsWith(".js") && /unitKind: "(str|sentence|paragraph|heading)"/.test(readFileSync(join(dir, f), "utf8")),
-  );
-  return new Set([...BLOCK_RULES, ...local.map((f) => `slopless/${basename(f, ".js")}`)]);
-}
-
-// A span that ends in column 1 stops at the line break, so that line is not part of it.
-function touches({ start, end }, ranges) {
-  const last = end.column === 1 && end.line > start.line ? end.line - 1 : end.line;
-  return ranges.some(([a, b]) => start.line <= b && last >= a);
-}
-
-// The rule still sees the whole tree, but works only on nodes that a change touches. slopless
-// rules take the Document and walk its children; headers stay because they split sections.
-function onlyChanged(rule, ranges) {
-  const wrap = (create) => (context, options) =>
-    Object.fromEntries(
-      Object.entries(create(context, options)).map(([type, handle]) => [
-        type,
-        (node) => {
-          if (node.type === "Document") {
-            return handle({ ...node, children: node.children.filter((n) => n.type === "Header" || touches(n.loc, ranges)) });
-          }
-          if (touches(node.loc, ranges)) return handle(node);
-        },
-      ]),
-    );
-  return typeof rule === "function" ? wrap(rule) : { ...rule, linter: wrap(rule.linter) };
-}
-
-// Same findings on the changed lines as a whole-file lint, in one pass.
-async function lint(descriptor, text, path, ranges) {
-  const { createLinter } = await import("textlint");
-  const options = descriptor.toKernelOptions();
-  if (ranges) {
-    const local = blockRules();
-    options.rules = options.rules.map((r) => (local.has(r.ruleId) ? { ...r, rule: onlyChanged(r.rule, ranges) } : r));
-  }
-  const subset = { availableExtensions: descriptor.availableExtensions, toKernelOptions: () => options };
-  return (await createLinter({ descriptor: subset }).lintText(text, path)).messages;
-}
-
-async function main() {
-  const [major, minor] = process.versions.node.split(".").map(Number);
-  if (major < 22 || (major === 22 && minor < 13)) throw new Error(`Node 22.13 or later is needed, found ${process.versions.node}`);
-  const input = JSON.parse(readFileSync(0, "utf8"));
-  const blocking = [];
-  const advisory = [];
-  const notes = [];
+// The prose files among `paths`, by their real path, and a note for each one that must not be read.
+export function admit(paths) {
   const files = new Set();
-  for (const p of targets(input)) {
+  const notes = [];
+  for (const p of paths) {
     if (!existsSync(p)) continue;
     const real = realpathSync(p);
     if (!isProse(real) || !statSync(real).isFile()) continue;
     // A repo must not point the linter, and so the agent, at a file outside itself.
     if (repoDirs(dirname(p)).some((repo) => !real.startsWith(realpathSync(repo) + sep))) {
-      notes.push(`textlint skipped (link leaves the repository): ${p}`);
+      notes.push(`textlint-guard skipped (link leaves the repository): ${p}`);
     } else files.add(real);
   }
-  const descriptors = new Map();
+  return { files, notes };
+}
+
+// The findings of admitted files. all: also those on unchanged lines. picks: see createProse.
+export async function checkFiles(files, { all = false, picks } = {}) {
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  if (major < 22 || (major === 22 && minor < 13)) throw new Error(`Node 22.13 or later is needed, found ${process.versions.node}`);
+  const blocking = [];
+  const advisory = [];
+  const notes = [];
+  const languages = new Map(); // null: undecided
+  // Keeps V8's compiled code; only runs that lint pay for it.
+  if (CACHE_DIR) nodeModule.enableCompileCache(CACHE_DIR);
+  // It loads while Git runs and this thread reads the config.
+  let thread = files.size ? (await import("./prose-worker.mjs")).startWorker(CACHE_DIR) : null;
+  const first = thread;
+  const sessions = new Map();
+  let engine;
+  // null: its settings are damaged, which is one finding for all files.
+  const sessionFor = async (options, repoFile, from) => {
+    if (!sessions.has(repoFile)) {
+      sessions.set(repoFile, null);
+      try {
+        engine ??= Object.assign({}, ...(await Promise.all([import("./prose.mjs"), import("./settings.mjs")])));
+        sessions.set(repoFile, engine.createProse(engine.loadSettings(options, from.join(" or ")), thread));
+        thread = null;
+      } catch (e) {
+        blocking.push({ rule: "hook", line: `${e.config ?? "prose"}: ${e.message}` });
+      }
+    }
+    return sessions.get(repoFile);
+  };
   let bytes = 0;
 
   for (const file of files) {
@@ -355,70 +314,82 @@ async function main() {
     try {
       const root = rootOf(dirname(file));
       repoFile = findRepoConfig(dirname(file), root);
-      const config = await loadConfig(repoFile);
-      const ranges = config.hook?.report === "all" ? null : changedRanges(file, root);
+      const config = loadConfig(repoFile);
+      const ranges = all || config.hook.report === "all" ? undefined : (changedRanges(file, root) ?? undefined);
       if (ranges?.length === 0) continue;
-      if (Object.values(config.rules).every((v) => v === false)) {
-        notes.push(`textlint: every rule is off in ${repoFile ?? USER_CONFIG}; not linted: ${file}`);
+      if (config.prose === false) {
+        notes.push(`textlint-guard: "prose" is off in ${repoFile ?? USER_CONFIG}; not checked: ${file}`);
         continue;
       }
-      if (!descriptors.has(repoFile)) descriptors.set(repoFile, await loadDescriptor(config));
-      const ignore = root && join(root, ".textlintignore");
-      const ignoreFilePath = ignore && existsSync(ignore) ? ignore : undefined;
-      if (ignoreFilePath) readSmall(ignoreFilePath);
-      // lintText does not apply the ignore file. The public scanFilePath reads "[id].md" as a
-      // pattern and misses it, so use the internal search with the path escaped (version pinned).
-      if (ignoreFilePath) {
-        const { searchFiles } = await import("./node_modules/textlint/lib/src/util/find-util.js");
-        const found = await searchFiles([file.replace(/[*?()[\]{}]/g, "[$&]")], { cwd: root, ignoreFilePath });
-        if (found.ok && found.items.length === 0) {
-          notes.push(`textlint skipped by .textlintignore: ${file}`);
-          continue;
-        }
+      if (root && ignores(root, file)) {
+        notes.push(`textlint-guard skipped by .textlintignore: ${file}`);
+        continue;
       }
       const size = statSync(file).size;
       if (bytes + size > MAX_BYTES) {
-        notes.push(`textlint skipped (over ${MAX_BYTES / 1000} kB per run): ${file}`);
+        notes.push(`textlint-guard skipped (over ${MAX_BYTES / 1000} kB per run): ${file}`);
         continue;
       }
       bytes += size;
-      // The markdown plugin matches extensions case-sensitively.
-      const ext = extname(file).toLowerCase();
-      const lintAs = file.slice(0, -ext.length) + (ext === ".rmd" ? ".Rmd" : ext);
-      const messages = await lint(descriptors.get(repoFile), readFileSync(file, "utf8"), lintAs, ranges);
-      for (const m of messages) {
-        if (ranges && !touches(m.loc, ranges)) continue;
-        const text = m.message.split("\n")[0];
-        (advises(m.ruleId, config.hook?.advisory ?? ADVISORY) ? advisory : blocking).push({
-          rule: m.ruleId,
-          line: `${file}:${m.line}:${m.column} ${m.ruleId}: ${text}`,
-        });
+      const isFirst = !sessions.has(repoFile);
+      const session = await sessionFor(config.prose, repoFile, config.proseIn);
+      if (!session) continue;
+      const text = readFileSync(file, "utf8").replace(/^\ufeff/, "");
+      if (isFirst) {
+        session.warm(file, text);
+        for (const names of config.unused) {
+          const without = [...names.found, ...engine.unknownNames(names)];
+          if (without.length) notes.push(unusedNote(names.file, without));
+        }
+      }
+      const { findings, unknown, language } = await session.check({ text, file, changed: ranges, comments: Boolean(config.comments), picks });
+      if (unknown.length) notes.push(unusedNote(file, unknown));
+      languages.set(file, language);
+      for (const f of findings) {
+        const at = `${f.line}:${f.column}`;
+        const advice = !f.clear || engine.names(config.hook.advisory ?? [], f.finding);
+        (advice ? advisory : blocking).push({ rule: f.finding.ruleId, file, at, prose: f, line: `${file}:${at} prose: ${f.message.split("\n")[0]}` });
       }
     } catch (e) {
-      const message =
-        e.code === "ERR_MODULE_NOT_FOUND" ? `dependencies are missing: run "npm ci --ignore-scripts" in ${INSTALL}` : e.message;
-      blocking.push({ rule: "hook", line: `${e.config ?? repoFile ?? file}: ${message}` });
+      blocking.push({ rule: "hook", line: `${e.config ?? repoFile ?? file}: ${e.message}` });
     }
   }
+
+  first?.terminate();
+  for (const session of sessions.values()) {
+    session?.stop();
+    notes.push(...(session?.notes ?? []));
+  }
+  return { blocking, advisory, notes: [...new Set(notes)], languages };
+}
+
+async function main() {
+  const input = JSON.parse(readFileSync(0, "utf8"));
+  if (isOff()) return;
+  const { files, notes: skipped } = admit(targets(input));
+  const { blocking, advisory, notes } = files.size ? await checkFiles(files) : { blocking: [], advisory: [], notes: [] };
+  notes.unshift(...skipped);
 
   const advice = [];
   if (advisory.length) {
     const counts = Object.entries(Object.groupBy(advisory, (f) => f.rule)).map(([rule, found]) => `${rule} ${found.length}`);
     advice.push(
-      `textlint advice (no fix required): ${counts.join(", ")}`,
+      `textlint-guard advice (no fix required): ${counts.join(", ")}`,
       ...advisory.slice(0, 10).map((f) => f.line),
     );
   }
   if (blocking.length) {
-    process.stderr.write([HEADER, ...blocking.map((f) => f.line), ...advice, ...notes].join("\n") + "\n");
+    process.stderr.write(`${report([HEADER, ...blocking.map((f) => f.line), ...advice, ...notes])}\n`);
     process.exitCode = 2;
   } else if (advice.length || notes.length) {
-    const additionalContext = [...advice, ...notes].join("\n");
+    const additionalContext = report([...advice, ...notes]);
     process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: input.hook_event_name ?? "PostToolUse", additionalContext } }));
   }
 }
 
-main().catch((e) => {
-  process.stderr.write(`textlint hook failed: ${e.message}\n`);
-  process.exitCode = 2;
-});
+if (process.argv[1] && realOr(process.argv[1]) === realOr(fileURLToPath(import.meta.url))) {
+  main().catch((e) => {
+    process.stderr.write(`${report([`textlint-guard failed: ${e.message}`])}\n`);
+    process.exitCode = 2;
+  });
+}

@@ -1,11 +1,11 @@
 {
   "name": "textlint-guard",
-  "version": "0.2.0",
-  "description": "Lints the prose Claude Code writes with textlint, after edit tools and shell commands.",
+  "version": "0.3.0",
+  "description": "Checks the prose Claude Code writes, in English and German, after edit tools and shell commands.",
   "author": {
     "name": "Dennis Alexis Valin Dittrich"
   },
-  "license": "MIT",
+  "license": "MIT AND BSD-2-Clause AND GPL-3.0-only",
   "homepage": "https://github.com/davdittrich/textlint-guard",
   "repository": "https://github.com/davdittrich/textlint-guard",
   "keywords": [

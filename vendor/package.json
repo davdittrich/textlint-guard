@@ -1,0 +1,9 @@
+{
+  "name": "textlint-guard-vendor",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@textlint/markdown-to-ast": "15.8.0",
+    "json5": "2.2.3"
+  }
+}

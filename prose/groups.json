@@ -1,0 +1,20 @@
+{
+  "wordy": "Wordy phrases",
+  "weak": "Weak and vague words",
+  "cliche": "Clichés and jargon",
+  "usage": "Word choice",
+  "terms": "Names and spelling",
+  "machine": "Machine-written text",
+  "considerate": "Considerate language",
+  "mild-words": "Words that are rarely offensive",
+  "passive": "Passive voice",
+  "repeat": "Repeated words",
+  "pairs": "Unmatched brackets and quotes",
+  "sections": "Empty sections",
+  "length": "Length and readability",
+  "signs": "Punctuation and signs",
+  "company": "Company style guides",
+  "lt-style": "LanguageTool: style",
+  "lt-grammar": "LanguageTool: grammar",
+  "own": "My patterns"
+}

@@ -8,7 +8,6 @@
             "type": "command",
             "command": "node",
             "args": [
-              "--optimize-for-size",
               "${CLAUDE_PLUGIN_ROOT}/textlint.mjs"
             ],
             "timeout": 120
@@ -24,7 +23,6 @@
             "type": "command",
             "command": "node",
             "args": [
-              "--optimize-for-size",
               "${CLAUDE_PLUGIN_ROOT}/textlint.mjs"
             ],
             "timeout": 120

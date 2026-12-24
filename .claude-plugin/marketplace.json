@@ -1,6 +1,6 @@
 {
   "name": "textlint-guard",
-  "description": "Lints the prose Claude Code writes with textlint, after edit tools and shell commands.",
+  "description": "Checks the prose Claude Code writes, in English and German, after edit tools and shell commands.",
   "owner": {
     "name": "Dennis Alexis Valin Dittrich"
   },
@@ -8,7 +8,7 @@
     {
       "name": "textlint-guard",
       "source": "./",
-      "description": "Lints the prose Claude Code writes with textlint, after edit tools and shell commands."
+      "description": "Checks the prose Claude Code writes, in English and German, after edit tools and shell commands."
     }
   ]
 }

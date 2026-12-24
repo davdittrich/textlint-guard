@@ -1,0 +1,22 @@
+[
+{"id":"any.unmatched-pair","group":"pairs","code":"unmatchedPair","scope":"line","lt":true,"message":"This mark has no partner.","on":true},
+{"id":"any.repeated-word","group":"repeat","code":"repeatedWord","scope":"line","lt":true,"message":"This word stands twice in a row.","on":true},
+{"id":"any.comma-count","group":"length","code":"commaCount","scope":"line","message":"This sentence has many commas. Consider two sentences.","on":false},
+{"id":"any.empty-section","group":"sections","code":"emptySection","scope":"note","message":"This section is empty.","on":true},
+{"id":"any.three-items","group":"machine","code":"threeItems","scope":"line","message":"A list of three. Machine-written text has many of them. Keep only the items that you need.","on":true},
+{"id":"any.dash","group":"signs","code":"dashes","scope":"line","message":"Many dashes are typical of machine-written text. Consider a comma, a colon or a full stop.","on":false},
+{"id":"any.question-answer","group":"machine","code":"questionAnswer","scope":"line","message":"A question that the text answers at once. Consider only the answer.","on":true},
+{"id":"any.short-sentences","group":"machine","code":"shortSentences","scope":"line","message":"Three or more very short sentences in a row. Consider one complete sentence.","on":true},
+{"id":"any.negation-run","group":"machine","code":"negationRun","scope":"line","message":"Several negations in a row. Consider saying only what is true.","on":true},
+{"id":"any.stacked-hedges","group":"machine","code":"stackedHedges","scope":"line","message":"This sentence has three or more words such as \"perhaps\". One is enough.","on":true},
+{"id":"any.hedge-in-brackets","group":"machine","code":"hedgeInBrackets","scope":"line","message":"The brackets only weaken the statement. Consider leaving them out.","on":true},
+{"id":"any.brand-parade","group":"machine","code":"brandParade","scope":"line","message":"Three or more famous names in one sentence. Consider one example that you explain.","on":true},
+{"id":"any.artifact","group":"machine","code":"artifacts","scope":"line","message":"An invisible character, or a mark that a chatbot left. Delete it, or type the word again.","on":true},
+{"id":"any.short-lead-in","group":"machine","code":"shortLeadIn","scope":"note","message":"This note has several sentences with a short start, a colon and the point. Consider plain sentences.","on":true},
+{"id":"any.same-start","group":"machine","code":"sameStart","scope":"note","lt":true,"message":"Three or more sentences in a row start with the same two words. Consider another start.","on":true},
+{"id":"any.even-rhythm","group":"machine","code":"evenRhythm","scope":"note","message":"The sentences or paragraphs of this note have almost the same length. Consider short and long ones.","on":true},
+{"id":"any.connector-start","group":"machine","code":"connectorStarts","scope":"note","message":"Several sentences of this note start with a word such as \"Moreover\". Consider leaving it out.","on":true},
+{"id":"any.even-list","group":"machine","code":"evenList","scope":"note","message":"A list with exactly 3, 5, 7 or 10 even items, or with words such as \"First\" and \"Second\". Check whether it needs each item.","on":true},
+{"id":"any.decoration","group":"machine","code":"decoration","scope":"note","message":"Bold text, an emoji or an arrow as decoration. Consider plain text.","on":true},
+{"id":"any.dramatic-fragment","group":"machine","code":"dramaticFragment","scope":"note","message":"A paragraph of a few words for effect. Consider joining it to its neighbour.","on":true}
+]
